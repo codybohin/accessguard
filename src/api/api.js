@@ -1,33 +1,17 @@
-/**
- * api.js — REST API for AccessGuard
- *
- * Endpoints:
- *   POST   /sites                          Register a site
- *   GET    /sites                          List all sites
- *   POST   /sites/:siteId/scans            Trigger a new scan (SSE stream)
- *   GET    /sites/:siteId/scans            List scans for a site
- *   GET    /scans/:scanId                  Get scan details + summary
- *   GET    /scans/:scanId/violations       All violations for a scan
- *   GET    /scans/:scanId/pages            Violations grouped by page
- *   POST   /quick-scan                     Single-URL scan (SSE stream)
- */
-
 import express from 'express';
-import { runFullScan } from './orchestrator.js';
-import { discoverUrls } from './crawler/crawler.js';
-import { scanPages } from './scanner/scanner.js';
+import { runFullScan } from '../orchestrator.js';
+import { scanPages } from '../scanner/scanner.js';
 import {
   upsertSite, getSite, listSites,
   getScan, listScans,
   getViolationsForScan, getViolationsByPage,
   buildSummary,
-} from './db.js';
+} from '../db.js';
 
 export function createApp() {
   const app = express();
   app.use(express.json());
 
-  // CORS (for dashboard frontend)
   app.use((req, res, next) => {
     res.header('Access-Control-Allow-Origin', '*');
     res.header('Access-Control-Allow-Headers', 'Content-Type');
@@ -36,7 +20,43 @@ export function createApp() {
     next();
   });
 
-  // ── Sites ──────────────────────────────────────────────────────────────
+  app.get('/', (req, res) => {
+    res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AccessGuard API</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; max-width: 700px; margin: 60px auto; padding: 0 20px; color: #111; }
+    h1 { font-size: 2rem; margin-bottom: 4px; }
+    .badge { display: inline-block; background: #22c55e; color: white; font-size: 12px; padding: 2px 10px; border-radius: 20px; margin-left: 8px; vertical-align: middle; }
+    .subtitle { color: #666; margin-bottom: 40px; }
+    .endpoint { background: #f4f4f5; border-radius: 8px; padding: 12px 16px; margin-bottom: 10px; font-family: monospace; font-size: 14px; }
+    .method { display: inline-block; background: #3b82f6; color: white; padding: 1px 8px; border-radius: 4px; font-size: 11px; margin-right: 8px; }
+    .method.post { background: #f59e0b; }
+    a { color: #3b82f6; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    h2 { margin-top: 32px; font-size: 1rem; color: #666; text-transform: uppercase; letter-spacing: 0.05em; }
+  </style>
+</head>
+<body>
+  <h1>AccessGuard <span class="badge">live</span></h1>
+  <p class="subtitle">WCAG 2.1 AA accessibility scanner for government websites</p>
+  <h2>Endpoints</h2>
+  <div class="endpoint"><span class="method">GET</span> <a href="/health">/health</a></div>
+  <div class="endpoint"><span class="method">GET</span> <a href="/sites">/sites</a></div>
+  <div class="endpoint"><span class="method post">POST</span> /sites</div>
+  <div class="endpoint"><span class="method post">POST</span> /sites/:id/scans</div>
+  <div class="endpoint"><span class="method">GET</span> /sites/:id/scans</div>
+  <div class="endpoint"><span class="method">GET</span> /scans/:id/violations</div>
+  <div class="endpoint"><span class="method">GET</span> /scans/:id/pages</div>
+  <div class="endpoint"><span class="method post">POST</span> /quick-scan</div>
+  <h2>Source</h2>
+  <p><a href="https://github.com/codybohin/accessguard" target="_blank">github.com/codybohin/accessguard</a></p>
+</body>
+</html>`);
+  });
 
   app.post('/sites', (req, res) => {
     const { id, name, baseUrl } = req.body;
@@ -45,9 +65,7 @@ export function createApp() {
     res.status(201).json(site);
   });
 
-  app.get('/sites', (req, res) => {
-    res.json(listSites());
-  });
+  app.get('/sites', (req, res) => { res.json(listSites()); });
 
   app.get('/sites/:siteId', (req, res) => {
     const site = getSite(req.params.siteId);
@@ -55,70 +73,22 @@ export function createApp() {
     res.json(site);
   });
 
-  // ── Trigger scan (SSE) ─────────────────────────────────────────────────
-  // Use Server-Sent Events so the dashboard can stream live progress.
-  // Connect with: EventSource('/sites/county/scans', { method: 'POST' })
-  // Or just POST and await — the final JSON is the last event.
-
   app.post('/sites/:siteId/scans', async (req, res) => {
     const site = getSite(req.params.siteId);
     if (!site) return res.status(404).json({ error: 'Site not found' });
-
-    const { maxPages = 200, concurrency = 3 } = req.body ?? {};
-    const sse = req.headers.accept === 'text/event-stream';
-
-    if (sse) {
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        'Connection': 'keep-alive',
-      });
-      const sendEvent = (event, data) => {
-        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-      };
-
-      try {
-        const result = await runFullScan(site.baseUrl, {
-          siteId: site.id,
-          maxPages,
-          concurrency,
-          triggeredBy: 'manual',
-          onEvent: (e) => sendEvent(e.type, e),
-        });
-        sendEvent('done', result);
-      } catch (err) {
-        sendEvent('error', { message: err.message });
-      }
-      res.end();
-    } else {
-      // Regular JSON response
-      try {
-        const result = await runFullScan(site.baseUrl, {
-          siteId: site.id,
-          maxPages,
-          concurrency,
-          triggeredBy: 'manual',
-        });
-        res.json(result);
-      } catch (err) {
-        res.status(500).json({ error: err.message });
-      }
-    }
+    const { maxPages = 50, concurrency = 2 } = req.body ?? {};
+    try {
+      const result = await runFullScan(site.baseUrl, { siteId: site.id, maxPages, concurrency, triggeredBy: 'manual' });
+      res.json(result);
+    } catch (err) { res.status(500).json({ error: err.message }); }
   });
 
-  app.get('/sites/:siteId/scans', (req, res) => {
-    const scans = listScans(req.params.siteId);
-    res.json(scans);
-  });
-
-  // ── Scan detail ────────────────────────────────────────────────────────
+  app.get('/sites/:siteId/scans', (req, res) => { res.json(listScans(req.params.siteId)); });
 
   app.get('/scans/:scanId', (req, res) => {
     const scan = getScan(parseInt(req.params.scanId));
     if (!scan) return res.status(404).json({ error: 'Scan not found' });
-    if (scan.status === 'done' && !scan.summary) {
-      scan.summary = buildSummary(scan.id);
-    }
+    if (scan.status === 'done' && !scan.summary) scan.summary = buildSummary(scan.id);
     res.json(scan);
   });
 
@@ -126,15 +96,11 @@ export function createApp() {
     const scanId = parseInt(req.params.scanId);
     const scan = getScan(scanId);
     if (!scan) return res.status(404).json({ error: 'Scan not found' });
-
     let violations = getViolationsForScan(scanId);
-
-    // Optional filters
     const { impact, ruleId, page } = req.query;
-    if (impact)  violations = violations.filter(v => v.impact === impact);
-    if (ruleId)  violations = violations.filter(v => v.ruleId === ruleId);
-    if (page)    violations = violations.filter(v => v.pageUrl === page);
-
+    if (impact) violations = violations.filter(v => v.impact === impact);
+    if (ruleId) violations = violations.filter(v => v.ruleId === ruleId);
+    if (page)   violations = violations.filter(v => v.pageUrl === page);
     res.json({ count: violations.length, violations });
   });
 
@@ -142,78 +108,27 @@ export function createApp() {
     const scanId = parseInt(req.params.scanId);
     const scan = getScan(scanId);
     if (!scan) return res.status(404).json({ error: 'Scan not found' });
-
     const byPage = getViolationsByPage(scanId);
     const pages = Object.entries(byPage).map(([url, viols]) => ({
-      url,
-      violationCount: viols.length,
+      url, violationCount: viols.length,
       nodeCount: viols.reduce((s, v) => s + v.nodeCount, 0),
-      topImpact: ['critical','serious','moderate','minor'].find(
-        lvl => viols.some(v => v.impact === lvl)
-      ) ?? 'minor',
+      topImpact: ['critical','serious','moderate','minor'].find(lvl => viols.some(v => v.impact === lvl)) ?? 'minor',
       violations: viols,
     })).sort((a, b) => b.nodeCount - a.nodeCount);
-
     res.json({ count: pages.length, pages });
   });
-
-  // ── Quick single-URL scan (SSE) ────────────────────────────────────────
 
   app.post('/quick-scan', async (req, res) => {
     const { url } = req.body;
     if (!url) return res.status(400).json({ error: 'url required' });
-
-    const sse = req.headers.accept === 'text/event-stream';
-
-    const sendEvent = sse
-      ? (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
-      : () => {};
-
-    if (sse) {
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        'Connection': 'keep-alive',
-      });
-    }
-
     try {
-      sendEvent('log', { msg: `Scanning ${url}...` });
-
-      const [result] = await scanPages([url], [], {
-        concurrency: 1,
-        onProgress: (p) => sendEvent('progress', p),
-      });
-
-      const summary = {
-        url: result.url,
-        engine: result.engine,
-        success: result.success,
-        violationCount: result.violations.length,
-        violations: result.violations,
-        meta: result.meta,
-      };
-
-      if (sse) {
-        sendEvent('done', summary);
-        res.end();
-      } else {
-        res.json(summary);
-      }
-    } catch (err) {
-      if (sse) {
-        sendEvent('error', { message: err.message });
-        res.end();
-      } else {
-        res.status(500).json({ error: err.message });
-      }
-    }
+      const [result] = await scanPages([url], [], { concurrency: 1 });
+      res.json({ url: result.url, engine: result.engine, success: result.success, violationCount: result.violations.length, violations: result.violations, meta: result.meta });
+    } catch (err) { res.status(500).json({ error: err.message }); }
   });
 
-  // ── Health ─────────────────────────────────────────────────────────────
-
   app.get('/health', (req, res) => {
-    res.json({ status: 'ok', ts: new Date().toISOString() });
+    res.json({ status: 'ok', ts: new Date().toISOString(), version: '1.0.0' });
   });
 
   return app;
