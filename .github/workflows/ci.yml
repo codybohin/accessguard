@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Syntax check all source files
+        run: |
+          for f in src/db.js src/orchestrator.js src/index.js src/cli.js src/crawler/crawler.js src/scanner/scanner.js src/api/api.js; do
+            node --check "$f" && echo "✓ $f"
+          done
+
+      - name: Run DB unit tests
+        run: node test/db.test.js
+
+      - name: Run scanner smoke tests
+        run: node test/scanner.test.js

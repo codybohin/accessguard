@@ -1,0 +1,24 @@
+{
+  "name": "accessguard-scanner",
+  "version": "1.0.0",
+  "description": "WCAG accessibility scanner backend — crawler + axe-core + REST API",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.js",
+    "scan": "node src/cli.js",
+    "dev": "node --watch src/index.js"
+  },
+  "dependencies": {
+    "axe-core": "^4.12.1",
+    "better-sqlite3": "^9.4.3",
+    "chalk": "^5.6.2",
+    "cheerio": "^1.2.0",
+    "express": "^4.22.2",
+    "node-cron": "^3.0.3",
+    "p-limit": "^5.0.0",
+    "playwright": "^1.44.0",
+    "robots-parser": "^3.0.1",
+    "xml2js": "^0.6.2"
+  }
+}
